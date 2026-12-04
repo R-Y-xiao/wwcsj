@@ -147,14 +147,168 @@
     return Math.min(1, valence * 0.4 + arousal * 0.6)
   }
 
-  async function getEmbeddingConfig() {
+    async function getEmbeddingConfig() {
     var rows = await Promise.all([
-      db.config.get('subapiBaseUrl'), db.config.get('subapiKey'), db.config.get('subapiModel'),
-      db.config.get('apiBaseUrl'), db.config.get('apiKey'), db.config.get('apiModel')
+      db.config.get('memoryEmbeddingBaseUrl'),
+      db.config.get('memoryEmbeddingKey'),
+      db.config.get('memoryEmbeddingModel')
     ])
-    var sub = { url: rows[0]?.value || '', key: rows[1]?.value || '', model: rows[2]?.value || '' }
-    var primary = { url: rows[3]?.value || '', key: rows[4]?.value || '', model: rows[5]?.value || '' }
-    return (sub.url && sub.key && sub.model) ? sub : primary
+    return {
+      url: String(rows[0]?.value || '').trim().replace(/\/+$/, ''),
+      key: String(rows[1]?.value || '').trim(),
+      model: String(rows[2]?.value || '').trim()
+    }
+  }
+
+  async function openEmbeddingConfigPage(memoryPage) {
+    var oldPage = document.getElementById('memory-embedding-config-page')
+    if (oldPage) oldPage.remove()
+
+    var cfg = await getEmbeddingConfig()
+    var page = buildSubPage(
+      'memory-embedding-config-page',
+      '向量 API',
+      `
+      <div class="setting-section">
+        <div class="api-form memory-api-form">
+          <div class="memory-api-desc">
+            独立用于长期记忆向量化，不影响聊天和记忆总结 API。
+            保存配置不会自动开启各聊天的向量检索。
+          </div>
+
+          <label class="form-label">Base URL</label>
+          <input class="input-field"
+            id="embedding-base-url"
+            placeholder="https://api.openai.com/v1">
+
+          <div class="memory-panel-sub">
+            填写接口基础地址，不要包含 /embeddings
+          </div>
+
+          <label class="form-label">API Key</label>
+          <input class="input-field"
+            id="embedding-key"
+            type="password"
+            autocomplete="off"
+            placeholder="在应用内填写，不要写进源码">
+
+          <label class="form-label">向量模型</label>
+          <input class="input-field"
+            id="embedding-model"
+            placeholder="填写服务商支持的 embedding 模型名">
+
+          <button class="btn-pill btn-full"
+            id="embedding-save" type="button">
+            保存向量配置
+          </button>
+
+          <button class="btn-ghost btn-full"
+            id="embedding-test" type="button">
+            保存并测试
+          </button>
+
+          <div class="memory-panel-sub"
+            id="embedding-result"
+            style="white-space:pre-wrap;word-break:break-word">
+          </div>
+        </div>
+      </div>`
+    )
+
+    openSubPage(page)
+
+    page.querySelector('#embedding-base-url').value = cfg.url
+    page.querySelector('#embedding-key').value = cfg.key
+    page.querySelector('#embedding-model').value = cfg.model
+
+    var result = page.querySelector('#embedding-result')
+
+    async function saveForm() {
+      var url = page.querySelector('#embedding-base-url')
+        .value.trim().replace(/\/+$/, '')
+      var key = page.querySelector('#embedding-key').value.trim()
+      var model = page.querySelector('#embedding-model').value.trim()
+
+      if (!url || !key || !model) {
+        throw new Error('请填写 Base URL、API Key 和向量模型')
+      }
+
+      var parsed
+      try {
+        parsed = new URL(url)
+      } catch (e) {
+        throw new Error('Base URL 格式不正确')
+      }
+
+      if (parsed.protocol !== 'https:') {
+        throw new Error('请使用 HTTPS 接口地址')
+      }
+
+      if (/\/embeddings$/i.test(parsed.pathname)) {
+        throw new Error('Base URL 不要包含末尾的 /embeddings')
+      }
+
+      var previous = await getEmbeddingConfig()
+
+      await Promise.all([
+        db.config.put({ key: 'memoryEmbeddingBaseUrl', value: url }),
+        db.config.put({ key: 'memoryEmbeddingKey', value: key }),
+        db.config.put({ key: 'memoryEmbeddingModel', value: model })
+      ])
+
+      if (
+        previous.url !== url ||
+        previous.key !== key ||
+        previous.model !== model
+      ) {
+        await db.config.delete('memoryEmbeddingStatus')
+      }
+    }
+
+    async function handleSave(test, button) {
+      button.disabled = true
+      result.textContent = test ? '正在保存并测试' : '正在保存'
+
+      try {
+        await saveForm()
+
+        if (test) {
+          var ok = await testEmbedding()
+          var status = (await db.config.get('memoryEmbeddingStatus'))?.value
+          result.textContent = ok
+            ? '连接成功，向量维度：' + status.dim
+            : '连接失败：' + (status?.error || '未知错误')
+        } else {
+          result.textContent = '配置已保存，尚未测试'
+        }
+
+        if (memoryPage && memoryPage.isConnected) {
+          await renderMemoryPage(memoryPage)
+        }
+      } catch (e) {
+        // 防止服务端错误信息意外回显密钥
+        var message = e.message || String(e)
+        var key = page.querySelector('#embedding-key').value.trim()
+        if (key) message = message.split(key).join('[已隐藏]')
+        result.textContent = message
+      } finally {
+        button.disabled = false
+      }
+    }
+
+    page.querySelector('#embedding-save').addEventListener(
+      'click',
+      function(e) {
+        handleSave(false, e.currentTarget)
+      }
+    )
+
+    page.querySelector('#embedding-test').addEventListener(
+      'click',
+      function(e) {
+        handleSave(true, e.currentTarget)
+      }
+    )
   }
 
   async function createEmbedding(input) {
@@ -174,14 +328,36 @@
     return embedding
   }
 
-  async function testEmbedding() {
+    async function testEmbedding() {
     try {
       var embedding = await createEmbedding('弯弯长期记忆向量测试')
-      window.toast && window.toast('向量接口可用：' + embedding.length + ' 维')
+      window.toast && window.toast(
+        '向量接口可用：' + embedding.length + ' 维'
+      )
       return true
     } catch (e) {
-      await db.config.put({ key: 'memoryEmbeddingStatus', value: { ok: false, testedAt: Date.now(), error: e.message || String(e) } })
-      window.toast && window.toast('向量不可用，已使用基础检索')
+      var message = e.message || String(e)
+
+      // 错误信息可能由服务商返回，隐藏可能回显的密钥
+      try {
+        var cfg = await getEmbeddingConfig()
+        if (cfg.key) {
+          message = message.split(cfg.key).join('[已隐藏]')
+        }
+      } catch (ignored) {}
+
+      await db.config.put({
+        key: 'memoryEmbeddingStatus',
+        value: {
+          ok: false,
+          testedAt: Date.now(),
+          error: message
+        }
+      })
+
+      window.toast && window.toast(
+        '向量测试失败，请在向量配置页查看原因'
+      )
       return false
     }
   }
@@ -1126,6 +1302,31 @@ ${lines}`
   }
 
   function bindPageEvents(page) {
+    var testEmbeddingButton = page.querySelector(
+      '#btn-memory-test-embedding'
+    )
+
+    if (
+      testEmbeddingButton &&
+      !page.querySelector('#btn-memory-embedding-config')
+    ) {
+      var configButton = document.createElement('button')
+      configButton.id = 'btn-memory-embedding-config'
+      configButton.className = 'btn-ghost btn-sm'
+      configButton.type = 'button'
+      configButton.textContent = '向量配置'
+
+      testEmbeddingButton.insertAdjacentElement(
+        'beforebegin',
+        configButton
+      )
+
+      configButton.addEventListener('click', function() {
+        openEmbeddingConfigPage(page).catch(function() {
+          window.toast && window.toast('打开向量配置失败')
+        })
+      })
+    }
     page.querySelector('#btn-memory-api-config')?.addEventListener('click', function() {
       openMemoryApiConfigPage(page)
     })
