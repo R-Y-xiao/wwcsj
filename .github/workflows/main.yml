@@ -52,8 +52,8 @@ jobs:
         run: |
           cat > capacitor.config.json <<'EOF'
           {
-            "appId": "io.github.ryxiao.wwcsj",
-            "appName": "弯弯机",
+            "appId": "io.github.ryxiao.yuanyuan",
+            "appName": "鸢鸢机",
             "webDir": "www"
           }
           EOF
