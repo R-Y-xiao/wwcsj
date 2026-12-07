@@ -753,3 +753,52 @@ function bindImagePickerEvents(overlay, modal, callback) {
     callback(url)
   })
 }
+// ===== 应用高度跟随可见视口 =====
+(function setupWanWanVisibleHeight() {
+  if (window._wanwanVisibleHeightBound) return
+  window._wanwanVisibleHeightBound = true
+
+  var root = document.documentElement
+  var frame = 0
+
+  function update() {
+    frame = 0
+
+    var vv = window.visualViewport
+
+    // 双指缩放时不重排整个应用
+    if (vv && Math.abs(vv.scale - 1) > 0.05) return
+
+    var height = vv ? vv.height : window.innerHeight
+    if (!Number.isFinite(height) || height <= 0) return
+
+    root.style.setProperty(
+      '--wanwan-visible-height',
+      Math.round(height) + 'px'
+    )
+  }
+
+  function schedule() {
+    if (frame) return
+    frame = requestAnimationFrame(update)
+  }
+
+  window.addEventListener('resize', schedule, { passive: true })
+  window.addEventListener('orientationchange', schedule, { passive: true })
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener(
+      'resize', schedule, { passive: true }
+    )
+    window.visualViewport.addEventListener(
+      'scroll', schedule, { passive: true }
+    )
+  }
+
+  document.addEventListener('focusin', schedule)
+  document.addEventListener('focusout', function() {
+    setTimeout(schedule, 200)
+  })
+
+  update()
+})()
